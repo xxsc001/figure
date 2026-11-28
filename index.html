@@ -23,7 +23,7 @@
     <div class="actions">
       <button id="demo" class="quiet">试用示例</button>
       <button id="import"><span class="symbol" aria-hidden="true">＋</span>导入两张图</button>
-      <button id="export" class="primary" disabled><span class="symbol" aria-hidden="true">⇩</span>导出 PNG</button>
+      <button id="export" class="primary" disabled><span class="symbol" aria-hidden="true">⇩</span>导出 PNG · 300 DPI</button>
     </div>
   </div>
   <div class="editors">
@@ -103,8 +103,6 @@ function configureSide(side) {
   side.view.hidden = !side.image;
   side.empty.hidden = Boolean(side.image);
   if (!side.image) return;
-  side.view.width = side.image.width;
-  side.view.height = side.image.height;
   side.meta.textContent = side.image.width + ' × ' + side.image.height + ' px';
   fit(side);
 }
@@ -113,16 +111,28 @@ function fit(side) {
   if (!side.image) return;
   const scale = Math.min((side.stage.clientWidth - 20) / side.image.width,
     (side.stage.clientHeight - 20) / side.image.height);
-  side.view.style.width = side.image.width * scale + 'px';
-  side.view.style.height = side.image.height * scale + 'px';
+  const displayScale = Math.max(0,scale);
+  const backingScale = Math.min(1,displayScale * (window.devicePixelRatio || 1));
+  const width = Math.max(1,Math.round(side.image.width * backingScale));
+  const height = Math.max(1,Math.round(side.image.height * backingScale));
+  side.view.style.width = side.image.width * displayScale + 'px';
+  side.view.style.height = side.image.height * displayScale + 'px';
+  if (side.view.width !== width || side.view.height !== height) {
+    side.view.width = width;
+    side.view.height = height;
+  }
+  if (side === right && (union.width !== width || union.height !== height)) {
+    union.width = contour.width = width;
+    union.height = contour.height = height;
+  }
 }
 
 function strokeBounds(stroke) {
   const {minX,minY,maxX,maxY,radius} = stroke;
   const x = Math.max(0, Math.floor(minX - radius));
   const y = Math.max(0, Math.floor(minY - radius));
-  const endX = Math.min(right.view.width, Math.ceil(maxX + radius));
-  const endY = Math.min(right.view.height, Math.ceil(maxY + radius));
+  const endX = Math.min(right.image.width, Math.ceil(maxX + radius));
+  const endY = Math.min(right.image.height, Math.ceil(maxY + radius));
   return endX > x && endY > y ? {x,y,w:endX - x,h:endY - y} : null;
 }
 
@@ -228,13 +238,16 @@ function drawRight() {
   const {width,height} = right.view;
   const context = right.view.getContext('2d');
   context.clearRect(0,0,width,height);
-  context.drawImage(right.image,0,0);
+  context.drawImage(right.image,0,0,width,height);
   if (!showOutline || !layers.some(layer => layer.content)) return;
   const maskCtx = union.getContext('2d');
   maskCtx.clearRect(0,0,width,height);
+  maskCtx.save();
+  maskCtx.scale(width / right.image.width,height / right.image.height);
   for (const layer of layers) {
     if (layer.content) maskCtx.drawImage(layer.mask,layer.bounds.x,layer.bounds.y);
   }
+  maskCtx.restore();
   const edge = contour.getContext('2d');
   const px = right.view.width / Math.max(1,right.view.getBoundingClientRect().width);
   edge.globalCompositeOperation = 'source-over';
@@ -251,18 +264,18 @@ function drawRight() {
 }
 
 function layerScale() {
-  return Math.min(1,left.view.width / right.view.width,left.view.height / right.view.height);
+  return Math.min(1,left.image.width / right.image.width,left.image.height / right.image.height);
 }
 
 function initialPosition() {
   if (!left.image || !right.image) return {x:0,y:0};
   const scale = layerScale();
-  return {x:(left.view.width - right.view.width * scale) / 2,
-    y:(left.view.height - right.view.height * scale) / 2};
+  return {x:(left.image.width - right.image.width * scale) / 2,
+    y:(left.image.height - right.image.height * scale) / 2};
 }
 
 function drawComposite(context) {
-  context.clearRect(0,0,left.view.width,left.view.height);
+  context.clearRect(0,0,left.image.width,left.image.height);
   context.drawImage(left.image,0,0);
   if (!right.image) return;
   const scale = layerScale();
@@ -277,11 +290,13 @@ function drawLeft() {
   const count = layers.filter(layer => layer.content).length;
   if (left.image) {
     const context = left.view.getContext('2d');
+    context.save();
+    context.scale(left.view.width / left.image.width,left.view.height / left.image.height);
     drawComposite(context);
     if (selected?.content && !paint) {
       const {x,y,w,h} = selected.content;
       const scale = layerScale();
-      const px = left.view.width / Math.max(1,left.view.getBoundingClientRect().width);
+      const px = left.image.width / Math.max(1,left.view.getBoundingClientRect().width);
       context.save();
       context.lineWidth = px;
       context.strokeStyle = '#e4ff9e';
@@ -290,6 +305,7 @@ function drawLeft() {
         w * scale + 6 * px,h * scale + 6 * px);
       context.restore();
     }
+    context.restore();
   }
   el('selection-label').textContent = count ? count + ' 个图层' : '未涂抹';
   el('undo').disabled = history.length === 0;
@@ -297,10 +313,10 @@ function drawLeft() {
   el('export').disabled = !left.image;
 }
 
-function canvasPoint(event, view) {
-  const rect = view.getBoundingClientRect();
-  return {x:(event.clientX - rect.left) * view.width / rect.width,
-    y:(event.clientY - rect.top) * view.height / rect.height};
+function canvasPoint(event, side) {
+  const rect = side.view.getBoundingClientRect();
+  return {x:(event.clientX - rect.left) * side.image.width / rect.width,
+    y:(event.clientY - rect.top) * side.image.height / rect.height};
 }
 
 function addPoint(stroke, point) {
@@ -339,9 +355,9 @@ right.view.addEventListener('pointerdown', event => {
   if (event.button !== 0 || paint || drag || (mode === 'eraser' && !layers.length)) return;
   event.preventDefault();
   right.view.setPointerCapture(event.pointerId);
-  const point = canvasPoint(event,right.view);
+  const point = canvasPoint(event,right);
   const stroke = {mode,points:[],minX:point.x,minY:point.y,maxX:point.x,maxY:point.y,
-    radius:Number(el('size').value) * right.view.width / right.view.getBoundingClientRect().width / 2};
+    radius:Number(el('size').value) * right.image.width / right.view.getBoundingClientRect().width / 2};
   addPoint(stroke,point);
   let layer = null;
   let created = false;
@@ -363,14 +379,14 @@ right.view.addEventListener('pointermove', event => {
   if (paint?.pointer !== event.pointerId) return;
   const samples = event.getCoalescedEvents?.();
   for (const sample of samples?.length ? samples : [event]) {
-    addPoint(paint.stroke,canvasPoint(sample,right.view));
+    addPoint(paint.stroke,canvasPoint(sample,right));
   }
   renderSoon();
 });
 right.view.addEventListener('pointerleave', () => {ring.hidden = true;});
 function finishPaint(event) {
   if (paint?.pointer !== event.pointerId) return;
-  if (event.type === 'pointerup') addPoint(paint.stroke,canvasPoint(event,right.view));
+  if (event.type === 'pointerup') addPoint(paint.stroke,canvasPoint(event,right));
   const {stroke,created,touched} = paint;
   let {layer} = paint;
   paint = null;
@@ -415,14 +431,14 @@ function layerAt(point) {
 function moveTo(layer,x,y) {
   const scale = layerScale();
   const area = layer.content;
-  layer.x = Math.max(1 - (area.x + area.w) * scale,Math.min(left.view.width - 1 - area.x * scale,x));
-  layer.y = Math.max(1 - (area.y + area.h) * scale,Math.min(left.view.height - 1 - area.y * scale,y));
+  layer.x = Math.max(1 - (area.x + area.w) * scale,Math.min(left.image.width - 1 - area.x * scale,x));
+  layer.y = Math.max(1 - (area.y + area.h) * scale,Math.min(left.image.height - 1 - area.y * scale,y));
   renderSoon(false);
 }
 
 left.view.addEventListener('pointerdown', event => {
   if (event.button !== 0 || drag || paint || !right.image) return;
-  const point = canvasPoint(event,left.view);
+  const point = canvasPoint(event,left);
   selected = layerAt(point) ?? null;
   renderSoon(false);
   if (!selected) return;
@@ -432,10 +448,10 @@ left.view.addEventListener('pointerdown', event => {
 });
 left.view.addEventListener('pointermove', event => {
   if (drag?.pointer !== event.pointerId) {
-    left.view.classList.toggle('movable', Boolean(right.image && layerAt(canvasPoint(event,left.view))));
+    left.view.classList.toggle('movable', Boolean(left.image && right.image && layerAt(canvasPoint(event,left))));
     return;
   }
-  const point = canvasPoint(event,left.view);
+  const point = canvasPoint(event,left);
   moveTo(drag.layer,drag.x + point.x - drag.point.x,drag.y + point.y - drag.point.y);
 });
 for (const type of ['pointerup','pointercancel','lostpointercapture']) left.view.addEventListener(type,event => {
@@ -463,8 +479,6 @@ function installImages(images) {
   if (images.right) {
     right.image = images.right;
     configureSide(right);
-    union.width = contour.width = right.view.width;
-    union.height = contour.height = right.view.height;
     layers = [];
     history = [];
     selected = null;
@@ -509,12 +523,9 @@ async function readImage(file) {
     const image = new Image();
     image.src = url;
     await image.decode();
-    const result = canvas();
-    const ratio = Math.min(1,4096 / Math.max(image.naturalWidth,image.naturalHeight));
-    result.width = Math.max(1,Math.round(image.naturalWidth * ratio));
-    result.height = Math.max(1,Math.round(image.naturalHeight * ratio));
-    result.getContext('2d').drawImage(image,0,0,result.width,result.height);
-    return result;
+    image.width = image.naturalWidth;
+    image.height = image.naturalHeight;
+    return image;
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -597,19 +608,67 @@ el('outline').onclick = () => {
   renderSoon();
 };
 
-el('export').onclick = () => {
-  if (!left.image) return;
-  if (paint) previewPaint();
-  const output = canvas();
-  output.width = left.view.width;
-  output.height = left.view.height;
-  drawComposite(output.getContext('2d'));
-  output.toBlob(blob => {
-    if (!blob) {
-      status('未能生成 PNG，请重试。',true);
-      return;
+function pngDensityChunk(dpi) {
+  const chunk = new Uint8Array(21);
+  const view = new DataView(chunk.buffer);
+  const density = Math.round(dpi / 0.0254);
+  view.setUint32(0,9);
+  chunk.set([112,72,89,115],4);
+  view.setUint32(8,density);
+  view.setUint32(12,density);
+  chunk[16] = 1;
+  let crc = 0xffffffff;
+  for (const byte of chunk.subarray(4,17)) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
     }
-    const url = URL.createObjectURL(blob);
+  }
+  view.setUint32(17,crc ^ 0xffffffff);
+  return chunk;
+}
+
+async function setPngDpi(blob,dpi) {
+  const signature = new DataView(await blob.slice(0,8).arrayBuffer());
+  if (signature.byteLength !== 8 || signature.getUint32(0) !== 0x89504e47 ||
+    signature.getUint32(4) !== 0x0d0a1a0a) throw Error('Invalid PNG signature');
+  const parts = [];
+  let keptFrom = 0;
+  for (let offset = 8; offset + 12 <= blob.size;) {
+    const header = new DataView(await blob.slice(offset,offset + 8).arrayBuffer());
+    const next = offset + 12 + header.getUint32(0);
+    if (next > blob.size) break;
+    const type = header.getUint32(4);
+    if (type === 0x49444154) {
+      parts.push(blob.slice(keptFrom,offset),pngDensityChunk(dpi),blob.slice(offset));
+      return new Blob(parts,{type:'image/png'});
+    }
+    if (type === 0x70485973) {
+      parts.push(blob.slice(keptFrom,offset));
+      keptFrom = next;
+    }
+    offset = next;
+  }
+  throw Error('PNG image data missing');
+}
+
+el('export').onclick = async () => {
+  if (!left.image) return;
+  const {width,height} = left.image;
+  const output = canvas();
+  try {
+    status('正在生成 ' + width + ' × ' + height + ' px 的 PNG…');
+    if (paint) previewPaint();
+    output.width = width;
+    output.height = height;
+    const context = output.getContext('2d');
+    if (!context) throw Error('Canvas unavailable');
+    context.imageSmoothingQuality = 'high';
+    drawComposite(context);
+    const blob = await new Promise(resolve => output.toBlob(resolve,'image/png'));
+    if (!blob) throw Error('PNG encoding failed');
+    const png = await setPngDpi(blob,300);
+    const url = URL.createObjectURL(png);
     const link = document.createElement('a');
     link.href = url;
     link.download = '涂抹拼图.png';
@@ -617,8 +676,12 @@ el('export').onclick = () => {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url),30000);
-    status('已生成合成图片，浏览器已开始下载。');
-  },'image/png');
+    status('已导出 ' + width + ' × ' + height + ' px · 300 DPI');
+  } catch {
+    status('未能按原尺寸导出 PNG。请检查浏览器可用内存后重试。',true);
+  } finally {
+    output.width = output.height = 1;
+  }
 };
 
 function sample(isBase) {
