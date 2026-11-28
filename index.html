@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="在右图涂抹选区，将选中的像素实时叠到左图，拖动定位并导出 PNG。">
+<meta name="description" content="在右图涂抹选区，将选中的像素实时叠到左图，拖动定位并导出 300 DPI 的 JPG。">
 <title>涂抹拼图</title>
 <style>
 :root{color-scheme:dark;--bg:#101112;--surface:#1a1c1e;--deep:#151719;--line:#2d3134;--muted:#a4a9ab;--text:#f2f3f0;--lime:#d8fa79;--ink:#202817;font-family:"Segoe UI","Microsoft YaHei",sans-serif}
@@ -23,7 +23,7 @@
     <div class="actions">
       <button id="demo" class="quiet">试用示例</button>
       <button id="import"><span class="symbol" aria-hidden="true">＋</span>导入两张图</button>
-      <button id="export" class="primary" disabled><span class="symbol" aria-hidden="true">⇩</span>导出 PNG · 300 DPI</button>
+      <button id="export" class="primary" disabled><span class="symbol" aria-hidden="true">⇩</span>导出 JPG · 300 DPI</button>
     </div>
   </div>
   <div class="editors">
@@ -608,48 +608,42 @@ el('outline').onclick = () => {
   renderSoon();
 };
 
-function pngDensityChunk(dpi) {
-  const chunk = new Uint8Array(21);
-  const view = new DataView(chunk.buffer);
-  const density = Math.round(dpi / 0.0254);
-  view.setUint32(0,9);
-  chunk.set([112,72,89,115],4);
-  view.setUint32(8,density);
-  view.setUint32(12,density);
-  chunk[16] = 1;
-  let crc = 0xffffffff;
-  for (const byte of chunk.subarray(4,17)) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
+async function setJpegDpi(blob,dpi) {
+  const start = blob.slice(0,2);
+  const signature = new DataView(await start.arrayBuffer());
+  if (signature.byteLength !== 2 || signature.getUint16(0) !== 0xffd8) {
+    throw Error('Invalid JPEG signature');
   }
-  view.setUint32(17,crc ^ 0xffffffff);
-  return chunk;
-}
+  const density = new Uint8Array(5);
+  const fields = new DataView(density.buffer);
+  density[0] = 1; // JFIF units are pixels per inch.
+  fields.setUint16(1,dpi);
+  fields.setUint16(3,dpi);
 
-async function setPngDpi(blob,dpi) {
-  const signature = new DataView(await blob.slice(0,8).arrayBuffer());
-  if (signature.byteLength !== 8 || signature.getUint32(0) !== 0x89504e47 ||
-    signature.getUint32(4) !== 0x0d0a1a0a) throw Error('Invalid PNG signature');
-  const parts = [];
-  let keptFrom = 0;
-  for (let offset = 8; offset + 12 <= blob.size;) {
-    const header = new DataView(await blob.slice(offset,offset + 8).arrayBuffer());
-    const next = offset + 12 + header.getUint32(0);
-    if (next > blob.size) break;
-    const type = header.getUint32(4);
-    if (type === 0x49444154) {
-      parts.push(blob.slice(keptFrom,offset),pngDensityChunk(dpi),blob.slice(offset));
-      return new Blob(parts,{type:'image/png'});
+  for (let offset = 2; offset + 4 <= blob.size;) {
+    const header = new DataView(await blob.slice(offset,offset + 9).arrayBuffer());
+    if (header.getUint8(0) !== 0xff) break;
+    const marker = header.getUint8(1);
+    if (marker === 0xff) {
+      offset++;
+      continue;
     }
-    if (type === 0x70485973) {
-      parts.push(blob.slice(keptFrom,offset));
-      keptFrom = next;
+    const length = header.getUint16(2);
+    const next = offset + 2 + length;
+    if (length < 2 || next > blob.size) break;
+    if (marker === 0xe0 && length >= 16 &&
+      header.getUint32(4) === 0x4a464946 && header.getUint8(8) === 0) {
+      const units = offset + 11;
+      return new Blob([blob.slice(0,units),density,blob.slice(units + density.length)],{type:'image/jpeg'});
+    }
+    if (marker === 0xda) {
+      // JFIF APP0 marker, length, identifier, version 1.02, then zero thumbnail dimensions.
+      const prefix = Uint8Array.of(0xff,0xe0,0,16,0x4a,0x46,0x49,0x46,0,1,2);
+      return new Blob([start,prefix,density,Uint8Array.of(0,0),blob.slice(2)],{type:'image/jpeg'});
     }
     offset = next;
   }
-  throw Error('PNG image data missing');
+  throw Error('JPEG image data missing');
 }
 
 el('export').onclick = async () => {
@@ -657,7 +651,7 @@ el('export').onclick = async () => {
   const {width,height} = left.image;
   const output = canvas();
   try {
-    status('正在生成 ' + width + ' × ' + height + ' px 的 PNG…');
+    status('正在生成 ' + width + ' × ' + height + ' px 的 JPG…');
     if (paint) previewPaint();
     output.width = width;
     output.height = height;
@@ -665,20 +659,23 @@ el('export').onclick = async () => {
     if (!context) throw Error('Canvas unavailable');
     context.imageSmoothingQuality = 'high';
     drawComposite(context);
-    const blob = await new Promise(resolve => output.toBlob(resolve,'image/png'));
-    if (!blob) throw Error('PNG encoding failed');
-    const png = await setPngDpi(blob,300);
-    const url = URL.createObjectURL(png);
+    context.globalCompositeOperation = 'destination-over';
+    context.fillStyle = '#fff';
+    context.fillRect(0,0,width,height);
+    const blob = await new Promise(resolve => output.toBlob(resolve,'image/jpeg',1));
+    if (!blob) throw Error('JPEG encoding failed');
+    const jpeg = await setJpegDpi(blob,300);
+    const url = URL.createObjectURL(jpeg);
     const link = document.createElement('a');
     link.href = url;
-    link.download = '涂抹拼图.png';
+    link.download = '涂抹拼图.jpg';
     document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url),30000);
-    status('已导出 ' + width + ' × ' + height + ' px · 300 DPI');
+    status('已导出 JPG · ' + width + ' × ' + height + ' px · 300 DPI');
   } catch {
-    status('未能按原尺寸导出 PNG。请检查浏览器可用内存后重试。',true);
+    status('未能按原尺寸导出 JPG。请检查浏览器可用内存后重试。',true);
   } finally {
     output.width = output.height = 1;
   }
