@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="在右图涂抹选区，将选中的像素实时叠到左图，拖动定位并导出 PNG。">
+<title>涂抹拼图</title>
+<style>
+:root{color-scheme:dark;--bg:#101112;--surface:#1a1c1e;--deep:#151719;--line:#2d3134;--muted:#a4a9ab;--text:#f2f3f0;--lime:#d8fa79;--ink:#202817;font-family:"Segoe UI","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-size:16px}button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;opacity:.42}button:focus-visible,input:focus-visible,canvas:focus-visible{outline:2px solid var(--lime);outline-offset:3px}button{color:inherit;border:1px solid var(--line);background:#222527;border-radius:9px;min-height:40px;padding:0 13px;font-size:.875rem;font-weight:650;white-space:nowrap}button:hover:not(:disabled){background:#303539}button.primary{background:var(--lime);color:var(--ink);border-color:var(--lime)}button.primary:hover:not(:disabled){background:#e6ffa2}button.quiet{background:transparent}button.active{background:#313b26;border-color:#566840;color:var(--lime)}button .symbol{margin-right:7px;font-size:1.05em}
+.shell{width:min(1440px,100%);margin:auto;padding:0 clamp(16px,4vw,60px)}.top{border-bottom:1px solid var(--line);background:#151719}.top .shell{height:66px;display:flex;align-items:center;justify-content:space-between;gap:12px}.brand{display:flex;align-items:center;gap:11px;font-weight:750}.logo{background:var(--lime);color:var(--ink);border-radius:9px;width:34px;height:34px;display:grid;place-items:center;font-size:21px;font-weight:900}.private{color:var(--muted);font-size:.825rem;display:flex;align-items:center;gap:8px}.private::before{content:"";width:7px;height:7px;border-radius:50%;background:#9cbc65}
+.intro{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;padding:36px 0 24px}.intro h1{margin:0;font-size:clamp(2.05rem,4vw,3.15rem);line-height:1.14;letter-spacing:.015em}.intro p{margin:10px 0 0;color:var(--muted);line-height:1.55}.actions,.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.actions{flex:none}
+.editors{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}.panel{min-width:0;border:1px solid var(--line);background:var(--surface);border-radius:15px;overflow:hidden;display:grid;grid-template-rows:auto 1fr auto}.panel-head,.panel-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px}.panel-head{min-height:72px}.panel-head h2{margin:0 0 5px;font-size:1.08rem}.panel-head p,.panel-foot{color:var(--muted);font-size:.875rem}.panel-head p{margin:0}.panel-foot{min-height:48px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}.stage{position:relative;display:grid;place-items:center;overflow:hidden;height:clamp(270px,49vh,610px);background-color:var(--deep);background-image:radial-gradient(#33383a 1px,transparent 1px);background-size:18px 18px;border-top:1px solid var(--line)}.stage.dragover{box-shadow:inset 0 0 0 2px var(--lime)}.stage canvas{position:absolute;display:block;touch-action:none;background:repeating-conic-gradient(#25292b 0% 25%,#303437 0% 50%) 0 0/16px 16px}.stage canvas[hidden],.empty[hidden]{display:none}.target{cursor:crosshair}.result.movable{cursor:grab}.result.dragging{cursor:grabbing}
+.empty{text-align:center;padding:14px}.empty-icon{display:grid;place-items:center;margin:0 auto 14px;width:58px;height:58px;border-radius:16px;background:#24282a;border:1px solid #383e42;color:var(--lime);font-size:27px}.empty strong{display:block;font-size:1rem}.empty p{margin:8px 0 0;color:var(--muted);font-size:.875rem}.footer{margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;padding-bottom:22px;color:var(--muted);font-size:.875rem}.controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;margin-top:16px;min-height:67px;background:var(--surface);border:1px solid var(--line);border-radius:13px}.controls-title{font-weight:700;font-size:.875rem;padding:0 3px}.size{display:flex;align-items:center;gap:10px;font-size:.875rem}.size input{width:clamp(85px,12vw,155px);accent-color:var(--lime)}output{color:var(--lime);font-variant-numeric:tabular-nums;min-width:46px}.divider{height:23px;width:1px;background:var(--line)}.controls .end{margin-left:auto}.brush-ring{position:absolute;border:1px solid white;outline:1px solid #171819;border-radius:50%;pointer-events:none;translate:-50% -50%}.error{color:#ffaaa6}.sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:850px){.intro{align-items:flex-start;flex-direction:column}.stage{height:clamp(250px,41vh,470px)}}@media(max-width:650px){.editors{grid-template-columns:1fr}.stage{height:300px}.controls .end{margin-left:0}.footer{align-items:flex-start;flex-direction:column}.panel-head,.panel-foot{padding-inline:12px}.size input{width:104px}}@media(max-width:360px){.private{font-size:.72rem}.actions{gap:5px}}
+</style>
+</head>
+<body>
+<header class="top"><div class="shell"><div class="brand"><span class="logo" aria-hidden="true">◩</span>涂抹拼图</div><div class="private">图片仅在此浏览器中处理</div></div></header>
+<main class="shell">
+  <div class="intro">
+    <div><h1>双图合成</h1><p>在右图涂抹选取内容，在左图拖动选区定位。</p></div>
+    <div class="actions">
+      <button id="demo" class="quiet">试用示例</button>
+      <button id="import"><span class="symbol" aria-hidden="true">＋</span>导入两张图</button>
+      <button id="export" class="primary" disabled><span class="symbol" aria-hidden="true">⇩</span>导出 PNG</button>
+    </div>
+  </div>
+  <div class="editors">
+    <section class="panel" aria-labelledby="left-title">
+      <div class="panel-head"><div><h2 id="left-title">左图 · 合成画布</h2><p>拖动叠加的选区来调整位置</p></div><button id="pick-left" class="quiet">选择左图</button></div>
+      <div class="stage" id="left-stage">
+        <div class="empty" id="left-empty"><span class="empty-icon" aria-hidden="true">▣</span><strong>放入底图</strong><p>可拖放图片到这里</p></div>
+        <canvas class="result" id="left-canvas" width="1" height="1" tabindex="0" aria-label="合成画布，可拖动选区或使用方向键移动选区" hidden>合成画布</canvas>
+      </div>
+      <div class="panel-foot"><span id="left-meta">尚未导入图片</span><span>底图固定</span></div>
+    </section>
+    <section class="panel" aria-labelledby="right-title">
+      <div class="panel-head"><div><h2 id="right-title">右图 · 涂抹取材</h2><p>笔刷经过的区域会实时出现在左图</p></div><button id="pick-right" class="quiet">选择右图</button></div>
+      <div class="stage" id="right-stage">
+        <div class="empty" id="right-empty"><span class="empty-icon" aria-hidden="true">◉</span><strong>放入素材图</strong><p>可拖放图片到这里</p></div>
+        <canvas class="target" id="right-canvas" width="1" height="1" aria-label="素材图涂抹画布" hidden>素材图涂抹画布</canvas>
+        <span id="ring" class="brush-ring" hidden></span>
+      </div>
+      <div class="panel-foot"><span id="right-meta">尚未导入图片</span><span id="selection-label">未涂抹</span></div>
+    </section>
+  </div>
+  <section class="controls" aria-label="涂抹工具">
+    <span class="controls-title">涂抹工具</span>
+    <div class="tools"><button id="brush" class="active" aria-pressed="true">画笔</button><button id="eraser" aria-pressed="false">橡皮</button></div>
+    <span class="divider" aria-hidden="true"></span>
+    <label class="size" for="size">笔刷大小 <input id="size" type="range" min="4" max="160" value="42"><output id="size-label" for="size">42 px</output></label>
+    <div class="tools end"><button id="undo" class="quiet" disabled>撤销涂抹</button><button id="clear" class="quiet" disabled>清除选区</button></div>
+  </section>
+  <footer class="footer"><span id="status" role="status" aria-live="polite">同时导入时，第一张放在左边，第二张放在右边。</span></footer>
+  <input class="sr-only" type="file" id="files" accept="image/*" multiple tabindex="-1" aria-label="导入两张图">
+  <input class="sr-only" type="file" id="file-left" accept="image/*" tabindex="-1" aria-label="选择左图">
+  <input class="sr-only" type="file" id="file-right" accept="image/*" tabindex="-1" aria-label="选择右图">
+</main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const canvas = () => document.createElement('canvas');
+const makeSide = name => ({
+  stage: el(name + '-stage'), view: el(name + '-canvas'),
+  empty: el(name + '-empty'), meta: el(name + '-meta'), image: null, revision: 0
+});
+const left = makeSide('left');
+const right = makeSide('right');
+const mask = canvas();
+const selection = canvas();
+const maskCtx = mask.getContext('2d');
+const selectionCtx = selection.getContext('2d', {willReadFrequently:true});
+const tint = canvas();
+const tintCtx = tint.getContext('2d');
+const ring = el('ring');
+let strokes = [];
+let bounds = null;
+let hasSelection = false;
+let offset = {x:0,y:0};
+let positioned = false;
+let paint = null;
+let drag = null;
+let mode = 'brush';
+let frame = 0;
+let dirty = false;
+
+function status(message, error = false) {
+  el('status').textContent = message;
+  el('status').classList.toggle('error', error);
+}
+
+function renderSoon(rebuild = false) {
+  dirty ||= rebuild;
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    if (dirty) {
+      dirty = false;
+      rebuildSelection();
+      drawRight();
+    }
+    drawLeft();
+  });
+}
+
+function configureSide(side) {
+  side.view.hidden = !side.image;
+  side.empty.hidden = Boolean(side.image);
+  if (!side.image) return;
+  side.view.width = side.image.width;
+  side.view.height = side.image.height;
+  side.meta.textContent = side.image.width + ' × ' + side.image.height + ' px';
+  fit(side);
+}
+
+function fit(side) {
+  if (!side.image) return;
+  const scale = Math.min((side.stage.clientWidth - 20) / side.image.width,
+    (side.stage.clientHeight - 20) / side.image.height);
+  side.view.style.width = side.image.width * scale + 'px';
+  side.view.style.height = side.image.height * scale + 'px';
+}
+
+function drawRight() {
+  if (!right.image) return;
+  const context = right.view.getContext('2d');
+  context.clearRect(0,0,right.view.width,right.view.height);
+  context.drawImage(right.image,0,0);
+  if (!bounds) return;
+  tintCtx.globalCompositeOperation = 'source-over';
+  tintCtx.clearRect(0,0,tint.width,tint.height);
+  tintCtx.drawImage(mask, bounds.x,bounds.y,bounds.w,bounds.h, 0,0,bounds.w,bounds.h);
+  tintCtx.globalCompositeOperation = 'source-in';
+  tintCtx.fillStyle = 'rgba(216, 250, 121, 0.43)';
+  tintCtx.fillRect(0,0,tint.width,tint.height);
+  context.drawImage(tint,bounds.x,bounds.y);
+}
+
+function layerScale() {
+  return Math.min(1,left.view.width / right.view.width,left.view.height / right.view.height);
+}
+
+function placeSelection() {
+  if (positioned || !left.image || !hasSelection) return;
+  const scale = layerScale();
+  offset = {
+    x:(left.view.width - bounds.w * scale) / 2 - bounds.x * scale,
+    y:(left.view.height - bounds.h * scale) / 2 - bounds.y * scale
+  };
+  positioned = true;
+}
+
+function drawComposite(context) {
+  context.clearRect(0,0,left.view.width,left.view.height);
+  context.drawImage(left.image,0,0);
+  if (!hasSelection) return;
+  const scale = layerScale();
+  context.drawImage(selection,offset.x + bounds.x * scale,offset.y + bounds.y * scale,
+    bounds.w * scale,bounds.h * scale);
+}
+
+function drawLeft() {
+  if (left.image) drawComposite(left.view.getContext('2d'));
+  left.view.classList.toggle('movable', Boolean(left.image && hasSelection));
+  el('selection-label').textContent = hasSelection ? '已有选区' : '未涂抹';
+  el('undo').disabled = strokes.length === 0;
+  el('clear').disabled = strokes.length === 0;
+  el('export').disabled = !left.image;
+}
+
+function rebuildSelection() {
+  hasSelection = false;
+  if (!right.image || !bounds) return;
+  const {x,y,w,h} = bounds;
+  if (selection.width !== w || selection.height !== h) {
+    selection.width = tint.width = w;
+    selection.height = tint.height = h;
+  }
+  selectionCtx.globalCompositeOperation = 'source-over';
+  selectionCtx.clearRect(0,0,w,h);
+  selectionCtx.drawImage(right.image,x,y,w,h,0,0,w,h);
+  selectionCtx.globalCompositeOperation = 'destination-in';
+  selectionCtx.drawImage(mask,x,y,w,h,0,0,w,h);
+  hasSelection = true;
+  placeSelection();
+}
+
+function canvasPoint(event, view) {
+  const rect = view.getBoundingClientRect();
+  return {x:(event.clientX - rect.left) * view.width / rect.width,
+    y:(event.clientY - rect.top) * view.height / rect.height};
+}
+
+function constrainPoint(point) {
+  const margin = mask.width + mask.height;
+  return {x:Math.max(-margin, Math.min(mask.width + margin,point.x)),
+    y:Math.max(-margin, Math.min(mask.height + margin,point.y))};
+}
+
+function mark(stroke, from, to) {
+  const radius = stroke.radius;
+  maskCtx.globalCompositeOperation = stroke.mode === 'brush' ? 'source-over' : 'destination-out';
+  maskCtx.strokeStyle = maskCtx.fillStyle = '#fff';
+  if (from.x === to.x && from.y === to.y) {
+    maskCtx.beginPath();
+    maskCtx.arc(to.x,to.y,radius,0,Math.PI * 2);
+    maskCtx.fill();
+  } else {
+    maskCtx.lineWidth = radius * 2;
+    maskCtx.lineCap = 'round';
+    maskCtx.beginPath();
+    maskCtx.moveTo(from.x,from.y);
+    maskCtx.lineTo(to.x,to.y);
+    maskCtx.stroke();
+  }
+  if (stroke.mode !== 'brush') return;
+  const x = Math.max(0,Math.floor(Math.min(from.x,to.x) - radius));
+  const y = Math.max(0,Math.floor(Math.min(from.y,to.y) - radius));
+  const endX = Math.min(mask.width,Math.ceil(Math.max(from.x,to.x) + radius));
+  const endY = Math.min(mask.height,Math.ceil(Math.max(from.y,to.y) + radius));
+  if (endX <= x || endY <= y) return;
+  const startX = bounds ? Math.min(x,bounds.x) : x;
+  const startY = bounds ? Math.min(y,bounds.y) : y;
+  bounds = {x:startX,y:startY,w:Math.max(endX,bounds ? bounds.x + bounds.w : endX) - startX,
+    h:Math.max(endY,bounds ? bounds.y + bounds.h : endY) - startY};
+}
+
+function alphaBounds() {
+  if (!bounds) return;
+  const {x,y,w,h} = bounds;
+  const data = maskCtx.getImageData(x,y,w,h).data;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let row = 0; row < h; row++) {
+    for (let col = 0; col < w; col++) {
+      if (!data[(row * w + col) * 4 + 3]) continue;
+      minX = Math.min(minX,col);
+      minY = Math.min(minY,row);
+      maxX = Math.max(maxX,col);
+      maxY = row;
+    }
+  }
+  bounds = maxX < 0 ? null :
+    {x:x + minX,y:y + minY,w:maxX - minX + 1,h:maxY - minY + 1};
+}
+
+function replay() {
+  maskCtx.clearRect(0,0,mask.width,mask.height);
+  bounds = null;
+  for (const stroke of strokes) {
+    const points = stroke.points;
+    mark(stroke,points[0],points[0]);
+    for (let i = 1; i < points.length; i++) mark(stroke,points[i - 1],points[i]);
+  }
+  alphaBounds();
+  if (!bounds) positioned = false;
+  renderSoon(true);
+}
+
+function clearSelection() {
+  paint = drag = null;
+  left.view.classList.remove('dragging');
+  ring.hidden = true;
+  strokes = [];
+  offset = {x:0,y:0};
+  positioned = false;
+  replay();
+}
+
+function showRing(event) {
+  const stage = right.stage.getBoundingClientRect();
+  const size = Number(el('size').value);
+  ring.style.cssText = 'left:' + (event.clientX - stage.left) + 'px;top:' +
+    (event.clientY - stage.top) + 'px;width:' + size + 'px;height:' + size + 'px';
+  ring.hidden = false;
+}
+
+right.view.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || paint || (mode === 'eraser' && !bounds)) return;
+  event.preventDefault();
+  right.view.setPointerCapture(event.pointerId);
+  const point = canvasPoint(event,right.view);
+  paint = {mode, pointer:event.pointerId, points:[point],
+    radius:Number(el('size').value) * right.view.width / right.view.getBoundingClientRect().width / 2};
+  mark(paint,point,point);
+  if (!positioned && bounds && left.image) {
+    hasSelection = true;
+    placeSelection();
+  }
+  showRing(event);
+  renderSoon(true);
+});
+
+right.view.addEventListener('pointermove', event => {
+  if (event.pointerType !== 'touch') showRing(event);
+  if (paint?.pointer !== event.pointerId) return;
+  for (const sample of event.getCoalescedEvents?.().length ? event.getCoalescedEvents() : [event]) {
+    const point = constrainPoint(canvasPoint(sample,right.view));
+    mark(paint,paint.points.at(-1),point);
+    paint.points.push(point);
+  }
+  renderSoon(true);
+});
+right.view.addEventListener('pointerleave', () => {ring.hidden = true;});
+function finishPaint(event) {
+  if (paint?.pointer !== event.pointerId) return;
+  const completed = paint;
+  paint = null;
+  strokes.push(completed);
+  if (completed.mode === 'eraser') alphaBounds();
+  if (!bounds) positioned = false;
+  if (event.pointerType === 'touch') ring.hidden = true;
+  renderSoon(true);
+}
+for (const type of ['pointerup','pointercancel','lostpointercapture']) right.view.addEventListener(type,finishPaint);
+
+function moveTo(x,y) {
+  const scale = layerScale();
+  offset = {
+    x: Math.max(1 - (bounds.x + bounds.w) * scale,Math.min(left.view.width - 1 - bounds.x * scale,x)),
+    y: Math.max(1 - (bounds.y + bounds.h) * scale,Math.min(left.view.height - 1 - bounds.y * scale,y))
+  };
+  positioned = true;
+  renderSoon();
+}
+
+left.view.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || drag || !hasSelection || !bounds) return;
+  const point = canvasPoint(event,left.view);
+  const scale = layerScale();
+  const x = Math.floor((point.x - offset.x) / scale - bounds.x);
+  const y = Math.floor((point.y - offset.y) / scale - bounds.y);
+  if (x < 0 || y < 0 || x >= selection.width || y >= selection.height ||
+    !selectionCtx.getImageData(x,y,1,1).data[3]) return;
+  left.view.setPointerCapture(event.pointerId);
+  drag = {pointer:event.pointerId, point, start:offset};
+  left.view.classList.add('dragging');
+});
+left.view.addEventListener('pointermove', event => {
+  if (drag?.pointer !== event.pointerId || !bounds) return;
+  const point = canvasPoint(event,left.view);
+  moveTo(drag.start.x + point.x - drag.point.x, drag.start.y + point.y - drag.point.y);
+});
+for (const type of ['pointerup','pointercancel','lostpointercapture']) left.view.addEventListener(type, event => {
+  if (drag?.pointer !== event.pointerId) return;
+  drag = null;
+  left.view.classList.remove('dragging');
+});
+left.view.addEventListener('keydown', event => {
+  const directions = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
+  if (!hasSelection || !bounds || !Object.hasOwn(directions,event.key)) return;
+  event.preventDefault();
+  const [x,y] = directions[event.key];
+  const step = event.shiftKey ? 10 : 1;
+  moveTo(offset.x + x * step, offset.y + y * step);
+});
+
+function installImages(images) {
+  if (images.left) {
+    left.image = images.left;
+    positioned = false;
+    drag = null;
+    left.view.classList.remove('dragging');
+    configureSide(left);
+  }
+  if (images.right) {
+    right.image = images.right;
+    configureSide(right);
+    mask.width = right.view.width;
+    mask.height = right.view.height;
+    clearSelection();
+    rebuildSelection();
+    drawRight();
+  } else {
+    rebuildSelection();
+  }
+  drawLeft();
+}
+
+async function readImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const result = canvas();
+    const ratio = Math.min(1,4096 / Math.max(image.naturalWidth,image.naturalHeight));
+    result.width = Math.max(1,Math.round(image.naturalWidth * ratio));
+    result.height = Math.max(1,Math.round(image.naturalHeight * ratio));
+    result.getContext('2d').drawImage(image,0,0,result.width,result.height);
+    return result;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function importFiles(assignments) {
+  const revisions = assignments.map(([side]) => ++side.revision);
+  status('正在读取图片…');
+  try {
+    const decoded = await Promise.all(assignments.map(async ([,file]) => readImage(file)));
+    if (assignments.some(([side],i) => side.revision !== revisions[i])) return;
+    const images = {};
+    assignments.forEach(([side],i) => { images[side === left ? 'left' : 'right'] = decoded[i]; });
+    installImages(images);
+    status(left.image && right.image ? '在右图涂抹，再到左图拖动选区。' :
+      left.image ? '请导入右侧素材图。' : '请导入左侧底图，也可先在右图涂抹。');
+  } catch {
+    if (assignments.every(([side],i) => side.revision === revisions[i])) {
+      status('图片读取失败。请选择浏览器支持的图片，例如 PNG、JPEG 或 WebP。',true);
+    }
+  }
+}
+
+el('import').onclick = () => el('files').click();
+el('files').onchange = event => {
+  const files = [...event.target.files];
+  event.target.value = '';
+  if (!files.length) return;
+  if (files.length !== 2) {
+    status('请选择两张图片，或使用画布上方的按钮单独导入。',true);
+    return;
+  }
+  importFiles([[left,files[0]],[right,files[1]]]);
+};
+for (const [name,side] of [['left',left],['right',right]]) {
+  const input = el('file-' + name);
+  el('pick-' + name).onclick = () => input.click();
+  input.onchange = () => {
+    const [file] = input.files;
+    input.value = '';
+    if (file) importFiles([[side,file]]);
+  };
+  side.stage.addEventListener('dragover', event => {
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    side.stage.classList.add('dragover');
+  });
+  side.stage.addEventListener('dragleave', event => {
+    if (!side.stage.contains(event.relatedTarget)) side.stage.classList.remove('dragover');
+  });
+  side.stage.addEventListener('drop', event => {
+    event.preventDefault();
+    side.stage.classList.remove('dragover');
+    const files = [...event.dataTransfer.files];
+    if (files.length === 2) importFiles([[left,files[0]],[right,files[1]]]);
+    else if (files.length === 1) importFiles([[side,files[0]]]);
+    else if (files.length) status('请拖入一张或两张图片。',true);
+  });
+  new ResizeObserver(() => fit(side)).observe(side.stage);
+}
+for (const name of ['brush','eraser']) el(name).onclick = () => {
+  mode = name;
+  for (const tool of ['brush','eraser']) {
+    el(tool).setAttribute('aria-pressed',String(tool === mode));
+    el(tool).classList.toggle('active',tool === mode);
+  }
+};
+el('size').oninput = event => { el('size-label').value = event.target.value + ' px'; };
+el('undo').onclick = () => {
+  if (paint || !strokes.length) return;
+  strokes.pop();
+  replay();
+};
+el('clear').onclick = clearSelection;
+
+el('export').onclick = () => {
+  if (!left.image) return;
+  if (dirty) rebuildSelection();
+  const output = canvas();
+  output.width = left.view.width;
+  output.height = left.view.height;
+  drawComposite(output.getContext('2d'));
+  output.toBlob(blob => {
+    if (!blob) {
+      status('未能生成 PNG，请重试。',true);
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = '涂抹拼图.png';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url),30000);
+    status('已生成合成图片，浏览器已开始下载。');
+  },'image/png');
+};
+
+function sample(isBase) {
+  const scene = canvas();
+  scene.width = 960;
+  scene.height = 640;
+  const context = scene.getContext('2d');
+  const sky = context.createLinearGradient(0,0,0,640);
+  sky.addColorStop(0,isBase ? '#182744' : '#51364d');
+  sky.addColorStop(1,isBase ? '#71979b' : '#d1806a');
+  context.fillStyle = sky;
+  context.fillRect(0,0,960,640);
+  function polygon(color,coords) {
+    context.fillStyle = color;
+    context.beginPath();
+    coords.forEach(([x,y],i) => i ? context.lineTo(x,y) : context.moveTo(x,y));
+    context.closePath();
+    context.fill();
+  }
+  function disk(color,x,y,r) {
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(x,y,r,0,Math.PI * 2);
+    context.fill();
+  }
+  if (isBase) {
+    disk('#f6d8aa',691,166,43);
+    polygon('#4b6977',[[0,440],[170,273],[255,327],[390,180],[535,355],[680,302],[815,389],[960,257],[960,640],[0,640]]);
+    polygon('#829a9a',[[266,320],[390,180],[467,274],[414,252],[390,270],[366,244]]);
+    polygon('#273f50',[[0,462],[193,378],[303,449],[492,373],[627,437],[759,399],[960,474],[960,640],[0,640]]);
+    polygon('#162935',[[0,535],[190,474],[370,540],[504,487],[747,529],[960,477],[960,640],[0,640]]);
+  } else {
+    disk('#ffc68c',744,181,48);
+    polygon('#704957',[[0,518],[160,389],[290,482],[501,385],[650,498],[845,414],[960,465],[960,640],[0,640]]);
+    polygon('#493846',[[0,569],[185,504],[422,568],[634,489],[960,540],[960,640],[0,640]]);
+    context.fillStyle = '#ff9e62';
+    context.beginPath();
+    context.ellipse(467,263,93,104,0,0,Math.PI * 2);
+    context.fill();
+    context.fillStyle = '#ffe0a3';
+    context.beginPath();
+    context.ellipse(461,263,47,103,0,0,Math.PI * 2);
+    context.fill();
+    polygon('#ffb274',[[390,317],[544,317],[492,386],[438,386]]);
+    polygon('#713c38',[[438,355],[442,355],[452,397],[448,397]]);
+    polygon('#713c38',[[488,355],[492,355],[481,397],[477,397]]);
+    context.fillStyle = '#f9c28a';
+    context.fillRect(447,391,35,24);
+    context.fillStyle = '#a65343';
+    context.fillRect(445,389,39,6);
+  }
+  return scene;
+}
+el('demo').onclick = () => {
+  left.revision++;
+  right.revision++;
+  installImages({left:sample(true),right:sample(false)});
+  status('试着涂抹右图的热气球，再到左图拖动选区。');
+};
+</script>
+</body>
+</html>
