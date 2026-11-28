@@ -19,7 +19,7 @@
 <header class="top"><div class="shell"><div class="brand"><span class="logo" aria-hidden="true">◩</span>涂抹拼图</div><div class="private">图片仅在此浏览器中处理</div></div></header>
 <main class="shell">
   <div class="intro">
-    <div><h1>双图合成</h1><p>在右图涂抹选取内容，在左图拖动选区定位。</p></div>
+    <div><h1>双图合成</h1><p>在右图涂抹选取内容，在左图分别移动各个图层。</p></div>
     <div class="actions">
       <button id="demo" class="quiet">试用示例</button>
       <button id="import"><span class="symbol" aria-hidden="true">＋</span>导入两张图</button>
@@ -28,15 +28,15 @@
   </div>
   <div class="editors">
     <section class="panel" aria-labelledby="left-title">
-      <div class="panel-head"><div><h2 id="left-title">左图 · 合成画布</h2><p>拖动叠加的选区来调整位置</p></div><button id="pick-left" class="quiet">选择左图</button></div>
+      <div class="panel-head"><div><h2 id="left-title">左图 · 合成画布</h2><p>拖动任一图层来调整位置</p></div><button id="pick-left" class="quiet">选择左图</button></div>
       <div class="stage" id="left-stage">
         <div class="empty" id="left-empty"><span class="empty-icon" aria-hidden="true">▣</span><strong>放入底图</strong><p>可拖放图片到这里</p></div>
-        <canvas class="result" id="left-canvas" width="1" height="1" tabindex="0" aria-label="合成画布，可拖动选区或使用方向键移动选区" hidden>合成画布</canvas>
+        <canvas class="result" id="left-canvas" width="1" height="1" tabindex="0" aria-label="合成画布，可拖动任一图层或用方向键移动所选图层" hidden>合成画布</canvas>
       </div>
       <div class="panel-foot"><span id="left-meta">尚未导入图片</span><span>底图固定</span></div>
     </section>
     <section class="panel" aria-labelledby="right-title">
-      <div class="panel-head"><div><h2 id="right-title">右图 · 涂抹取材</h2><p>笔刷经过的区域会实时出现在左图</p></div><button id="pick-right" class="quiet">选择右图</button></div>
+      <div class="panel-head"><div><h2 id="right-title">右图 · 涂抹取材</h2><p>分开涂抹会创建新图层，相连的笔迹可补涂</p></div><button id="pick-right" class="quiet">选择右图</button></div>
       <div class="stage" id="right-stage">
         <div class="empty" id="right-empty"><span class="empty-icon" aria-hidden="true">◉</span><strong>放入素材图</strong><p>可拖放图片到这里</p></div>
         <canvas class="target" id="right-canvas" width="1" height="1" aria-label="素材图涂抹画布" hidden>素材图涂抹画布</canvas>
@@ -50,7 +50,7 @@
     <div class="tools"><button id="brush" class="active" aria-pressed="true">画笔</button><button id="eraser" aria-pressed="false">橡皮</button></div>
     <span class="divider" aria-hidden="true"></span>
     <label class="size" for="size">笔刷大小 <input id="size" type="range" min="4" max="160" value="42"><output id="size-label" for="size">42 px</output></label>
-    <div class="tools end"><button id="undo" class="quiet" disabled>撤销涂抹</button><button id="clear" class="quiet" disabled>清除选区</button></div>
+    <div class="tools end"><button id="outline" class="active" aria-pressed="true">隐藏轮廓</button><button id="undo" class="quiet" disabled>撤销涂抹</button><button id="clear" class="quiet" disabled>清除全部涂抹</button></div>
   </section>
   <footer class="footer"><span id="status" role="status" aria-live="polite">同时导入时，第一张放在左边，第二张放在右边。</span></footer>
   <input class="sr-only" type="file" id="files" accept="image/*" multiple tabindex="-1" aria-label="导入两张图">
@@ -67,39 +67,34 @@ const makeSide = name => ({
 });
 const left = makeSide('left');
 const right = makeSide('right');
-const mask = canvas();
-const selection = canvas();
-const maskCtx = mask.getContext('2d');
-const selectionCtx = selection.getContext('2d', {willReadFrequently:true});
-const tint = canvas();
-const tintCtx = tint.getContext('2d');
 const ring = el('ring');
-let strokes = [];
-let bounds = null;
-let hasSelection = false;
-let offset = {x:0,y:0};
-let positioned = false;
+const union = canvas();
+const contour = canvas();
+const overlap = canvas();
+const overlapCtx = overlap.getContext('2d', {willReadFrequently:true});
+let layers = [];
+let history = [];
+let selected = null;
 let paint = null;
 let drag = null;
 let mode = 'brush';
+let showOutline = true;
 let frame = 0;
-let dirty = false;
+let rightDirty = false;
 
 function status(message, error = false) {
   el('status').textContent = message;
   el('status').classList.toggle('error', error);
 }
 
-function renderSoon(rebuild = false) {
-  dirty ||= rebuild;
+function renderSoon(updateRight = true) {
+  rightDirty ||= updateRight;
   if (frame) return;
   frame = requestAnimationFrame(() => {
     frame = 0;
-    if (dirty) {
-      dirty = false;
-      rebuildSelection();
-      drawRight();
-    }
+    if (paint) previewPaint();
+    if (rightDirty) drawRight();
+    rightDirty = false;
     drawLeft();
   });
 }
@@ -122,68 +117,184 @@ function fit(side) {
   side.view.style.height = side.image.height * scale + 'px';
 }
 
+function strokeBounds(stroke) {
+  const {minX,minY,maxX,maxY,radius} = stroke;
+  const x = Math.max(0, Math.floor(minX - radius));
+  const y = Math.max(0, Math.floor(minY - radius));
+  const endX = Math.min(right.view.width, Math.ceil(maxX + radius));
+  const endY = Math.min(right.view.height, Math.ceil(maxY + radius));
+  return endX > x && endY > y ? {x,y,w:endX - x,h:endY - y} : null;
+}
+
+function enclosing(first, second) {
+  if (!first || !second) return first || second;
+  const x = Math.min(first.x, second.x);
+  const y = Math.min(first.y, second.y);
+  return {x,y,w:Math.max(first.x + first.w,second.x + second.w) - x,
+    h:Math.max(first.y + first.h,second.y + second.h) - y};
+}
+
+function intersection(first, second) {
+  if (!first || !second) return null;
+  const x = Math.max(first.x,second.x);
+  const y = Math.max(first.y,second.y);
+  const w = Math.min(first.x + first.w,second.x + second.w) - x;
+  const h = Math.min(first.y + first.h,second.y + second.h) - y;
+  return w > 0 && h > 0 ? {x,y,w,h} : null;
+}
+
+function drawStroke(context, stroke, bounds) {
+  const [first] = stroke.points;
+  context.fillStyle = context.strokeStyle = '#fff';
+  context.beginPath();
+  if (stroke.points.length === 1) {
+    context.arc(first.x - bounds.x, first.y - bounds.y, stroke.radius, 0, Math.PI * 2);
+    context.fill();
+    return;
+  }
+  context.moveTo(first.x - bounds.x,first.y - bounds.y);
+  for (const point of stroke.points.slice(1)) context.lineTo(point.x - bounds.x,point.y - bounds.y);
+  context.lineWidth = stroke.radius * 2;
+  context.lineCap = context.lineJoin = 'round';
+  context.stroke();
+}
+
+function makeLayer() {
+  return {strokes:[], mask:canvas(), pixels:canvas(), bounds:null, content:null, x:0, y:0};
+}
+
+function alphaBounds(context, bounds) {
+  const {w,h} = bounds;
+  const pixels = context.getImageData(0,0,w,h).data;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (pixels[(y * w + x) * 4 + 3] === 0) continue;
+      minX = Math.min(minX,x);
+      minY = Math.min(minY,y);
+      maxX = Math.max(maxX,x);
+      maxY = y;
+    }
+  }
+  return maxX < 0 ? null : {x:bounds.x + minX,y:bounds.y + minY,w:maxX - minX + 1,h:maxY - minY + 1};
+}
+
+function rebuildLayer(layer, pending = null, refine = false) {
+  const strokes = pending ? [...layer.strokes,pending] : layer.strokes;
+  const bounds = strokes.reduce((area,stroke) =>
+    stroke.mode === 'brush' ? enclosing(area,strokeBounds(stroke)) : area,null);
+  layer.bounds = bounds;
+  layer.content = bounds;
+  if (!bounds) return;
+  const {x,y,w,h} = bounds;
+  if (layer.mask.width !== w || layer.mask.height !== h) {
+    layer.mask.width = layer.pixels.width = w;
+    layer.mask.height = layer.pixels.height = h;
+  }
+  const maskContext = layer.mask.getContext('2d',{willReadFrequently:true});
+  maskContext.clearRect(0,0,w,h);
+  for (const stroke of strokes) {
+    maskContext.globalCompositeOperation = stroke.mode === 'eraser' ? 'destination-out' : 'source-over';
+    drawStroke(maskContext,stroke,bounds);
+  }
+  if (refine) layer.content = alphaBounds(maskContext,bounds);
+  const pixels = layer.pixels.getContext('2d',{willReadFrequently:true});
+  pixels.globalCompositeOperation = 'source-over';
+  pixels.clearRect(0,0,w,h);
+  pixels.drawImage(right.image,x,y,w,h,0,0,w,h);
+  pixels.globalCompositeOperation = 'destination-in';
+  pixels.drawImage(layer.mask,0,0);
+}
+
+function strokeTouchesLayer(stroke, layer) {
+  const area = intersection(strokeBounds(stroke),layer.content);
+  if (!area) return false;
+  const {x,y,w,h} = area;
+  overlap.width = w;
+  overlap.height = h;
+  overlapCtx.globalCompositeOperation = 'source-over';
+  overlapCtx.drawImage(layer.mask,x - layer.bounds.x,y - layer.bounds.y,w,h,0,0,w,h);
+  overlapCtx.globalCompositeOperation = 'source-in';
+  drawStroke(overlapCtx,stroke,area);
+  const pixels = overlapCtx.getImageData(0,0,w,h).data;
+  for (let i = 3; i < pixels.length; i += 4) {
+    if (pixels[i] > 0) return true;
+  }
+  return false;
+}
+
 function drawRight() {
   if (!right.image) return;
+  const {width,height} = right.view;
   const context = right.view.getContext('2d');
-  context.clearRect(0,0,right.view.width,right.view.height);
+  context.clearRect(0,0,width,height);
   context.drawImage(right.image,0,0);
-  if (!bounds) return;
-  tintCtx.globalCompositeOperation = 'source-over';
-  tintCtx.clearRect(0,0,tint.width,tint.height);
-  tintCtx.drawImage(mask, bounds.x,bounds.y,bounds.w,bounds.h, 0,0,bounds.w,bounds.h);
-  tintCtx.globalCompositeOperation = 'source-in';
-  tintCtx.fillStyle = 'rgba(216, 250, 121, 0.43)';
-  tintCtx.fillRect(0,0,tint.width,tint.height);
-  context.drawImage(tint,bounds.x,bounds.y);
+  if (!showOutline || !layers.some(layer => layer.content)) return;
+  const maskCtx = union.getContext('2d');
+  maskCtx.clearRect(0,0,width,height);
+  for (const layer of layers) {
+    if (layer.content) maskCtx.drawImage(layer.mask,layer.bounds.x,layer.bounds.y);
+  }
+  const edge = contour.getContext('2d');
+  const px = right.view.width / Math.max(1,right.view.getBoundingClientRect().width);
+  edge.globalCompositeOperation = 'source-over';
+  edge.clearRect(0,0,width,height);
+  for (const [x,y] of [[1,0],[-1,0],[0,1],[0,-1],[.7,.7],[.7,-.7],[-.7,.7],[-.7,-.7]]) {
+    edge.drawImage(union,x * px * 2,y * px * 2);
+  }
+  edge.globalCompositeOperation = 'destination-out';
+  edge.drawImage(union,0,0);
+  edge.globalCompositeOperation = 'source-in';
+  edge.fillStyle = '#dcff86';
+  edge.fillRect(0,0,width,height);
+  context.drawImage(contour,0,0);
 }
 
 function layerScale() {
   return Math.min(1,left.view.width / right.view.width,left.view.height / right.view.height);
 }
 
-function placeSelection() {
-  if (positioned || !left.image || !hasSelection) return;
+function initialPosition() {
+  if (!left.image || !right.image) return {x:0,y:0};
   const scale = layerScale();
-  offset = {
-    x:(left.view.width - bounds.w * scale) / 2 - bounds.x * scale,
-    y:(left.view.height - bounds.h * scale) / 2 - bounds.y * scale
-  };
-  positioned = true;
+  return {x:(left.view.width - right.view.width * scale) / 2,
+    y:(left.view.height - right.view.height * scale) / 2};
 }
 
 function drawComposite(context) {
   context.clearRect(0,0,left.view.width,left.view.height);
   context.drawImage(left.image,0,0);
-  if (!hasSelection) return;
+  if (!right.image) return;
   const scale = layerScale();
-  context.drawImage(selection,offset.x + bounds.x * scale,offset.y + bounds.y * scale,
-    bounds.w * scale,bounds.h * scale);
+  for (const layer of layers) {
+    if (!layer.content) continue;
+    const {x,y,w,h} = layer.bounds;
+    context.drawImage(layer.pixels,layer.x + x * scale,layer.y + y * scale,w * scale,h * scale);
+  }
 }
 
 function drawLeft() {
-  if (left.image) drawComposite(left.view.getContext('2d'));
-  left.view.classList.toggle('movable', Boolean(left.image && hasSelection));
-  el('selection-label').textContent = hasSelection ? '已有选区' : '未涂抹';
-  el('undo').disabled = strokes.length === 0;
-  el('clear').disabled = strokes.length === 0;
-  el('export').disabled = !left.image;
-}
-
-function rebuildSelection() {
-  hasSelection = false;
-  if (!right.image || !bounds) return;
-  const {x,y,w,h} = bounds;
-  if (selection.width !== w || selection.height !== h) {
-    selection.width = tint.width = w;
-    selection.height = tint.height = h;
+  const count = layers.filter(layer => layer.content).length;
+  if (left.image) {
+    const context = left.view.getContext('2d');
+    drawComposite(context);
+    if (selected?.content && !paint) {
+      const {x,y,w,h} = selected.content;
+      const scale = layerScale();
+      const px = left.view.width / Math.max(1,left.view.getBoundingClientRect().width);
+      context.save();
+      context.lineWidth = px;
+      context.strokeStyle = '#e4ff9e';
+      context.setLineDash([4 * px,3 * px]);
+      context.strokeRect(selected.x + x * scale - 3 * px,selected.y + y * scale - 3 * px,
+        w * scale + 6 * px,h * scale + 6 * px);
+      context.restore();
+    }
   }
-  selectionCtx.globalCompositeOperation = 'source-over';
-  selectionCtx.clearRect(0,0,w,h);
-  selectionCtx.drawImage(right.image,x,y,w,h,0,0,w,h);
-  selectionCtx.globalCompositeOperation = 'destination-in';
-  selectionCtx.drawImage(mask,x,y,w,h,0,0,w,h);
-  hasSelection = true;
-  placeSelection();
+  el('selection-label').textContent = count ? count + ' 个图层' : '未涂抹';
+  el('undo').disabled = history.length === 0;
+  el('clear').disabled = count === 0;
+  el('export').disabled = !left.image;
 }
 
 function canvasPoint(event, view) {
@@ -192,79 +303,14 @@ function canvasPoint(event, view) {
     y:(event.clientY - rect.top) * view.height / rect.height};
 }
 
-function constrainPoint(point) {
-  const margin = mask.width + mask.height;
-  return {x:Math.max(-margin, Math.min(mask.width + margin,point.x)),
-    y:Math.max(-margin, Math.min(mask.height + margin,point.y))};
-}
-
-function mark(stroke, from, to) {
-  const radius = stroke.radius;
-  maskCtx.globalCompositeOperation = stroke.mode === 'brush' ? 'source-over' : 'destination-out';
-  maskCtx.strokeStyle = maskCtx.fillStyle = '#fff';
-  if (from.x === to.x && from.y === to.y) {
-    maskCtx.beginPath();
-    maskCtx.arc(to.x,to.y,radius,0,Math.PI * 2);
-    maskCtx.fill();
-  } else {
-    maskCtx.lineWidth = radius * 2;
-    maskCtx.lineCap = 'round';
-    maskCtx.beginPath();
-    maskCtx.moveTo(from.x,from.y);
-    maskCtx.lineTo(to.x,to.y);
-    maskCtx.stroke();
-  }
-  if (stroke.mode !== 'brush') return;
-  const x = Math.max(0,Math.floor(Math.min(from.x,to.x) - radius));
-  const y = Math.max(0,Math.floor(Math.min(from.y,to.y) - radius));
-  const endX = Math.min(mask.width,Math.ceil(Math.max(from.x,to.x) + radius));
-  const endY = Math.min(mask.height,Math.ceil(Math.max(from.y,to.y) + radius));
-  if (endX <= x || endY <= y) return;
-  const startX = bounds ? Math.min(x,bounds.x) : x;
-  const startY = bounds ? Math.min(y,bounds.y) : y;
-  bounds = {x:startX,y:startY,w:Math.max(endX,bounds ? bounds.x + bounds.w : endX) - startX,
-    h:Math.max(endY,bounds ? bounds.y + bounds.h : endY) - startY};
-}
-
-function alphaBounds() {
-  if (!bounds) return;
-  const {x,y,w,h} = bounds;
-  const data = maskCtx.getImageData(x,y,w,h).data;
-  let minX = w, minY = h, maxX = -1, maxY = -1;
-  for (let row = 0; row < h; row++) {
-    for (let col = 0; col < w; col++) {
-      if (!data[(row * w + col) * 4 + 3]) continue;
-      minX = Math.min(minX,col);
-      minY = Math.min(minY,row);
-      maxX = Math.max(maxX,col);
-      maxY = row;
-    }
-  }
-  bounds = maxX < 0 ? null :
-    {x:x + minX,y:y + minY,w:maxX - minX + 1,h:maxY - minY + 1};
-}
-
-function replay() {
-  maskCtx.clearRect(0,0,mask.width,mask.height);
-  bounds = null;
-  for (const stroke of strokes) {
-    const points = stroke.points;
-    mark(stroke,points[0],points[0]);
-    for (let i = 1; i < points.length; i++) mark(stroke,points[i - 1],points[i]);
-  }
-  alphaBounds();
-  if (!bounds) positioned = false;
-  renderSoon(true);
-}
-
-function clearSelection() {
-  paint = drag = null;
-  left.view.classList.remove('dragging');
-  ring.hidden = true;
-  strokes = [];
-  offset = {x:0,y:0};
-  positioned = false;
-  replay();
+function addPoint(stroke, point) {
+  const last = stroke.points.at(-1);
+  if (last && last.x === point.x && last.y === point.y) return;
+  stroke.points.push(point);
+  stroke.minX = Math.min(stroke.minX,point.x);
+  stroke.minY = Math.min(stroke.minY,point.y);
+  stroke.maxX = Math.max(stroke.maxX,point.x);
+  stroke.maxY = Math.max(stroke.maxY,point.y);
 }
 
 function showRing(event) {
@@ -275,107 +321,187 @@ function showRing(event) {
   ring.hidden = false;
 }
 
+function previewPaint() {
+  const {layer,stroke,touched} = paint;
+  if (layer) {
+    rebuildLayer(layer,stroke);
+    return;
+  }
+  const area = strokeBounds(stroke);
+  for (const candidate of layers) {
+    if (!intersection(area,candidate.bounds)) continue;
+    rebuildLayer(candidate,stroke,true);
+    touched.add(candidate);
+  }
+}
+
 right.view.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || paint || (mode === 'eraser' && !bounds)) return;
+  if (event.button !== 0 || paint || drag || (mode === 'eraser' && !layers.length)) return;
   event.preventDefault();
   right.view.setPointerCapture(event.pointerId);
   const point = canvasPoint(event,right.view);
-  paint = {mode, pointer:event.pointerId, points:[point],
+  const stroke = {mode,points:[],minX:point.x,minY:point.y,maxX:point.x,maxY:point.y,
     radius:Number(el('size').value) * right.view.width / right.view.getBoundingClientRect().width / 2};
-  mark(paint,point,point);
-  if (!positioned && bounds && left.image) {
-    hasSelection = true;
-    placeSelection();
+  addPoint(stroke,point);
+  let layer = null;
+  let created = false;
+  if (mode === 'brush') {
+    layer = layers.findLast(candidate => strokeTouchesLayer(stroke,candidate));
+    if (!layer) {
+      layer = Object.assign(makeLayer(),initialPosition());
+      layers.push(layer);
+      created = true;
+    }
   }
-  showRing(event);
-  renderSoon(true);
+  paint = {pointer:event.pointerId,layer,created,stroke,touched:new Set()};
+  if (event.pointerType !== 'touch') showRing(event);
+  renderSoon();
 });
 
 right.view.addEventListener('pointermove', event => {
   if (event.pointerType !== 'touch') showRing(event);
   if (paint?.pointer !== event.pointerId) return;
-  for (const sample of event.getCoalescedEvents?.().length ? event.getCoalescedEvents() : [event]) {
-    const point = constrainPoint(canvasPoint(sample,right.view));
-    mark(paint,paint.points.at(-1),point);
-    paint.points.push(point);
+  const samples = event.getCoalescedEvents?.();
+  for (const sample of samples?.length ? samples : [event]) {
+    addPoint(paint.stroke,canvasPoint(sample,right.view));
   }
-  renderSoon(true);
+  renderSoon();
 });
 right.view.addEventListener('pointerleave', () => {ring.hidden = true;});
 function finishPaint(event) {
   if (paint?.pointer !== event.pointerId) return;
-  const completed = paint;
+  if (event.type === 'pointerup') addPoint(paint.stroke,canvasPoint(event,right.view));
+  const {stroke,created,touched} = paint;
+  let {layer} = paint;
   paint = null;
-  strokes.push(completed);
-  if (completed.mode === 'eraser') alphaBounds();
-  if (!bounds) positioned = false;
+  if (layer) {
+    const joined = created && layers.findLast(candidate => candidate !== layer && strokeTouchesLayer(stroke,candidate));
+    if (joined) {
+      layers.splice(layers.indexOf(layer),1);
+      layer = joined;
+    }
+    layer.strokes.push(stroke);
+    rebuildLayer(layer,null,true);
+    history.push({type:'brush',layer,created:created && !joined});
+    selected = layer;
+  } else {
+    const area = strokeBounds(stroke);
+    const affected = layers.filter(candidate => intersection(area,candidate.bounds));
+    for (const candidate of affected) {
+      candidate.strokes.push(stroke);
+      rebuildLayer(candidate,null,true);
+      touched.delete(candidate);
+    }
+    for (const candidate of touched) rebuildLayer(candidate,null,true);
+    if (affected.length) history.push({type:'eraser',affected});
+  }
   if (event.pointerType === 'touch') ring.hidden = true;
-  renderSoon(true);
+  renderSoon();
 }
 for (const type of ['pointerup','pointercancel','lostpointercapture']) right.view.addEventListener(type,finishPaint);
 
-function moveTo(x,y) {
+function layerAt(point) {
   const scale = layerScale();
-  offset = {
-    x: Math.max(1 - (bounds.x + bounds.w) * scale,Math.min(left.view.width - 1 - bounds.x * scale,x)),
-    y: Math.max(1 - (bounds.y + bounds.h) * scale,Math.min(left.view.height - 1 - bounds.y * scale,y))
-  };
-  positioned = true;
-  renderSoon();
+  return layers.findLast(layer => {
+    if (!layer.content) return false;
+    const {x,y,w,h} = layer.bounds;
+    const col = Math.floor((point.x - layer.x) / scale - x);
+    const row = Math.floor((point.y - layer.y) / scale - y);
+    return col >= 0 && row >= 0 && col < w && row < h &&
+      layer.pixels.getContext('2d').getImageData(col,row,1,1).data[3] > 0;
+  });
+}
+
+function moveTo(layer,x,y) {
+  const scale = layerScale();
+  const area = layer.content;
+  layer.x = Math.max(1 - (area.x + area.w) * scale,Math.min(left.view.width - 1 - area.x * scale,x));
+  layer.y = Math.max(1 - (area.y + area.h) * scale,Math.min(left.view.height - 1 - area.y * scale,y));
+  renderSoon(false);
 }
 
 left.view.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || drag || !hasSelection || !bounds) return;
+  if (event.button !== 0 || drag || paint || !right.image) return;
   const point = canvasPoint(event,left.view);
-  const scale = layerScale();
-  const x = Math.floor((point.x - offset.x) / scale - bounds.x);
-  const y = Math.floor((point.y - offset.y) / scale - bounds.y);
-  if (x < 0 || y < 0 || x >= selection.width || y >= selection.height ||
-    !selectionCtx.getImageData(x,y,1,1).data[3]) return;
+  selected = layerAt(point) ?? null;
+  renderSoon(false);
+  if (!selected) return;
   left.view.setPointerCapture(event.pointerId);
-  drag = {pointer:event.pointerId, point, start:offset};
+  drag = {pointer:event.pointerId,layer:selected,point,x:selected.x,y:selected.y};
   left.view.classList.add('dragging');
 });
 left.view.addEventListener('pointermove', event => {
-  if (drag?.pointer !== event.pointerId || !bounds) return;
+  if (drag?.pointer !== event.pointerId) {
+    left.view.classList.toggle('movable', Boolean(right.image && layerAt(canvasPoint(event,left.view))));
+    return;
+  }
   const point = canvasPoint(event,left.view);
-  moveTo(drag.start.x + point.x - drag.point.x, drag.start.y + point.y - drag.point.y);
+  moveTo(drag.layer,drag.x + point.x - drag.point.x,drag.y + point.y - drag.point.y);
 });
-for (const type of ['pointerup','pointercancel','lostpointercapture']) left.view.addEventListener(type, event => {
+for (const type of ['pointerup','pointercancel','lostpointercapture']) left.view.addEventListener(type,event => {
   if (drag?.pointer !== event.pointerId) return;
   drag = null;
   left.view.classList.remove('dragging');
 });
 left.view.addEventListener('keydown', event => {
   const directions = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
-  if (!hasSelection || !bounds || !Object.hasOwn(directions,event.key)) return;
+  if (!selected?.content || paint || !Object.hasOwn(directions,event.key)) return;
   event.preventDefault();
   const [x,y] = directions[event.key];
   const step = event.shiftKey ? 10 : 1;
-  moveTo(offset.x + x * step, offset.y + y * step);
+  moveTo(selected,selected.x + x * step,selected.y + y * step);
 });
 
 function installImages(images) {
+  paint = drag = null;
+  left.view.classList.remove('dragging','movable');
+  ring.hidden = true;
   if (images.left) {
     left.image = images.left;
-    positioned = false;
-    drag = null;
-    left.view.classList.remove('dragging');
     configureSide(left);
   }
   if (images.right) {
     right.image = images.right;
     configureSide(right);
-    mask.width = right.view.width;
-    mask.height = right.view.height;
-    clearSelection();
-    rebuildSelection();
-    drawRight();
-  } else {
-    rebuildSelection();
+    union.width = contour.width = right.view.width;
+    union.height = contour.height = right.view.height;
+    layers = [];
+    history = [];
+    selected = null;
+  } else if (images.left) {
+    for (const layer of layers) Object.assign(layer,initialPosition());
   }
-  drawLeft();
+  renderSoon();
 }
+
+function undoPaint() {
+  if (paint || drag || !history.length) return;
+  const action = history.pop();
+  if (action.type === 'clear') {
+    layers = action.layers;
+  } else if (action.type === 'eraser') {
+    for (const layer of action.affected) {
+      layer.strokes.pop();
+      rebuildLayer(layer,null,true);
+    }
+  } else if (action.created) {
+    layers.splice(layers.indexOf(action.layer),1);
+  } else {
+    action.layer.strokes.pop();
+    rebuildLayer(action.layer,null,true);
+  }
+  selected = null;
+  renderSoon();
+}
+
+function clearLayers() {
+  if (paint || drag || !layers.length) return;
+  history.push({type:'clear',layers});
+  layers = [];
+  selected = null;
+  renderSoon();
+}
+
 
 async function readImage(file) {
   const url = URL.createObjectURL(file);
@@ -403,7 +529,7 @@ async function importFiles(assignments) {
     const images = {};
     assignments.forEach(([side],i) => { images[side === left ? 'left' : 'right'] = decoded[i]; });
     installImages(images);
-    status(left.image && right.image ? '在右图涂抹，再到左图拖动选区。' :
+    status(left.image && right.image ? '在右图分开涂抹，再到左图分别移动各个图层。' :
       left.image ? '请导入右侧素材图。' : '请导入左侧底图，也可先在右图涂抹。');
   } catch {
     if (assignments.every(([side],i) => side.revision === revisions[i])) {
@@ -448,7 +574,10 @@ for (const [name,side] of [['left',left],['right',right]]) {
     else if (files.length === 1) importFiles([[side,files[0]]]);
     else if (files.length) status('请拖入一张或两张图片。',true);
   });
-  new ResizeObserver(() => fit(side)).observe(side.stage);
+  new ResizeObserver(() => {
+    fit(side);
+    renderSoon(side === right);
+  }).observe(side.stage);
 }
 for (const name of ['brush','eraser']) el(name).onclick = () => {
   mode = name;
@@ -458,16 +587,19 @@ for (const name of ['brush','eraser']) el(name).onclick = () => {
   }
 };
 el('size').oninput = event => { el('size-label').value = event.target.value + ' px'; };
-el('undo').onclick = () => {
-  if (paint || !strokes.length) return;
-  strokes.pop();
-  replay();
+el('undo').onclick = undoPaint;
+el('clear').onclick = clearLayers;
+el('outline').onclick = () => {
+  showOutline = !showOutline;
+  el('outline').setAttribute('aria-pressed',String(showOutline));
+  el('outline').classList.toggle('active',showOutline);
+  el('outline').textContent = showOutline ? '隐藏轮廓' : '显示轮廓';
+  renderSoon();
 };
-el('clear').onclick = clearSelection;
 
 el('export').onclick = () => {
   if (!left.image) return;
-  if (dirty) rebuildSelection();
+  if (paint) previewPaint();
   const output = canvas();
   output.width = left.view.width;
   output.height = left.view.height;
@@ -544,7 +676,7 @@ el('demo').onclick = () => {
   left.revision++;
   right.revision++;
   installImages({left:sample(true),right:sample(false)});
-  status('试着涂抹右图的热气球，再到左图拖动选区。');
+  status('试着分开涂抹右图的热气球和太阳，再到左图分别拖动。');
 };
 </script>
 </body>
